@@ -3,6 +3,8 @@
 See GitHub Releases:
 
 - https://github.com/jazzband/prettytable/releases
+- Added `custom_format` support for arbitrary per-column or global callables to format
+  cell values (works with both `get_string` and `get_html_string`).
 
 # PrettyTable 1.0 - October 4, 2020
 
