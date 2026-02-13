@@ -415,6 +415,28 @@ The options are these:
   like: `print("%<int_format>d" % data)`
 - `float_format` - A string which controls the way floating point data is printed. This
   works like: `print("%<float_format>f" % data)`
+- `custom_format` - Custom formatting for column data. Can be either:
+  - A callable with signature `(field_name, value) -> str` applied to all columns
+  - A dict mapping field names to callables for per-column formatting
+  
+  Custom formatters take precedence over `int_format` and `float_format`, enabling
+  arbitrary formatting like datetime strftime, thousands separators, and modern
+  f-string formatting:
+  
+  ```python
+  # Per-column formatting
+  table.custom_format = {
+      "Date": lambda f, v: v.strftime("%Y-%m-%d"),
+      "Price": lambda f, v: f"${v:,.2f}"
+  }
+  
+  # Global formatting
+  def my_formatter(field, value):
+      if isinstance(value, float):
+          return f"{value:.2f}"
+      return str(value)
+  table.custom_format = my_formatter
+  ```
 - `padding_width` - Number of spaces on either side of column data (only used if left
   and right paddings are `None`).
 - `left_padding_width` - Number of spaces on left hand side of column data.
