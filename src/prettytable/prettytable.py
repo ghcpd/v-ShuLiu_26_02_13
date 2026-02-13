@@ -39,8 +39,10 @@ import math
 import random
 import re
 import textwrap
+from collections.abc import Mapping as _MappingABC
 from html import escape
 from html.parser import HTMLParser
+from typing import Any, Callable, Dict, Mapping, Optional, Union
 
 import wcwidth
 
@@ -92,6 +94,8 @@ class PrettyTable:
             Allowed values: FRAME, ALL, NONE
         int_format - controls formatting of integer data
         float_format - controls formatting of floating point data
+        custom_format - callable or mapping of callables to format values
+            with signature (field_name, value) -> str
         min_table_width - minimum desired table width, in characters
         max_table_width - maximum desired table width, in characters
         min_width - minimum desired field width, in characters
@@ -134,6 +138,8 @@ class PrettyTable:
         self.min_width = {}
         self.int_format = {}
         self.float_format = {}
+        self._custom_format = {}
+        self._custom_format_all = None
         if field_names:
             self.field_names = field_names
         else:
@@ -156,6 +162,7 @@ class PrettyTable:
             "vrules",
             "int_format",
             "float_format",
+            "custom_format",
             "min_table_width",
             "max_table_width",
             "padding_width",
@@ -219,6 +226,7 @@ class PrettyTable:
         self.min_width = kwargs["min_width"] or {}
         self.int_format = kwargs["int_format"] or {}
         self.float_format = kwargs["float_format"] or {}
+        self.custom_format = kwargs["custom_format"] or {}
 
         self._min_table_width = kwargs["min_table_width"] or None
         self._max_table_width = kwargs["max_table_width"] or None
@@ -361,6 +369,8 @@ class PrettyTable:
             self._validate_int_format(option, val)
         elif option == "float_format":
             self._validate_float_format(option, val)
+        elif option == "custom_format":
+            self._validate_custom_format(option, val)
         elif option in (
             "vertical_char",
             "horizontal_char",
@@ -461,6 +471,24 @@ class PrettyTable:
             )
         except AssertionError:
             raise Exception(f"Invalid value for {name}. Must be a float format string.")
+
+    def _validate_custom_format(self, name, val):
+        if val in (None, {}):
+            return
+        # Allow a single callable formatter applied to all fields
+        if callable(val):
+            return
+        # Allow mapping of field -> callable
+        if isinstance(val, _MappingABC):
+            for key, formatter in val.items():
+                if not callable(formatter):
+                    raise Exception(
+                        f"Invalid value for {name}. Each mapping value must be callable with signature (field_name, value) -> str."
+                    )
+            return
+        raise Exception(
+            f"Invalid value for {name}. Must be a callable or mapping of callables."
+        )
 
     def _validate_function(self, name, val):
         try:
@@ -846,6 +874,41 @@ class PrettyTable:
             self._validate_option("float_format", val)
             for field in self._field_names:
                 self._float_format[field] = val
+
+    @property
+    def custom_format(self) -> Dict[str, Callable[[str, Any], str]]:
+        """Controls custom formatting via callables.
+
+        Accepts either:
+        - A mapping of `field_name -> callable(field_name, value) -> str`
+        - A single callable applied to every column
+        """
+
+        return self._custom_format
+
+    @custom_format.setter
+    def custom_format(
+        self,
+        val: Optional[
+            Union[Mapping[str, Callable[[str, Any], str]], Callable[[str, Any], str]]
+        ],
+    ) -> None:
+        self._validate_option("custom_format", val)
+        if val in (None, {}):
+            self._custom_format = {}
+            self._custom_format_all = None
+            return
+
+        if callable(val):
+            self._custom_format_all = val
+            # Keep a mutable mapping available for dict-style updates
+            self._custom_format = {}
+            return
+
+        # Mapping case
+        self._custom_format_all = None
+        # Make a shallow copy so later dict-style updates affect our internal mapping
+        self._custom_format = dict(val)
 
     @property
     def padding_width(self):
@@ -1368,7 +1431,27 @@ class PrettyTable:
     # MISC PRIVATE METHODS       #
     ##############################
 
-    def _format_value(self, field, value):
+    def _format_value(self, field, value, custom_format_override=None):
+        # Custom formatting (per-field mapping takes precedence over global)
+        formatter = None
+
+        # 1) Per-call override passed via get_string/get_html_string
+        if isinstance(custom_format_override, _MappingABC):
+            formatter = custom_format_override.get(field)
+        elif callable(custom_format_override):
+            formatter = custom_format_override
+
+        # 2) Persistent per-field mapping
+        if formatter is None and field in self._custom_format:
+            formatter = self._custom_format[field]
+
+        # 3) Persistent global callable
+        if formatter is None and getattr(self, "_custom_format_all", None):
+            formatter = self._custom_format_all
+
+        if formatter:
+            return str(formatter(field, value))
+
         if isinstance(value, int) and field in self._int_format:
             value = ("%%%sd" % self._int_format[field]) % value
         elif isinstance(value, float) and field in self._float_format:
@@ -1474,14 +1557,14 @@ class PrettyTable:
 
         return rows
 
-    def _format_row(self, row):
+    def _format_row(self, row, custom_format_override=None):
         return [
-            self._format_value(field, value)
+            self._format_value(field, value, custom_format_override)
             for (field, value) in zip(self._field_names, row)
         ]
 
-    def _format_rows(self, rows):
-        return [self._format_row(row) for row in rows]
+    def _format_rows(self, rows, custom_format_override=None):
+        return [self._format_row(row, custom_format_override) for row in rows]
 
     ##############################
     # PLAIN TEXT STRING METHODS  #
@@ -1545,7 +1628,7 @@ class PrettyTable:
         rows = self._get_rows(options)
 
         # Turn all data in all rows into Unicode, formatted as desired
-        formatted_rows = self._format_rows(rows)
+        formatted_rows = self._format_rows(rows, options.get("custom_format"))
 
         # Compute column widths
         self._compute_widths(formatted_rows, options)
@@ -1932,7 +2015,7 @@ class PrettyTable:
         # Data
         lines.append("    <tbody>")
         rows = self._get_rows(options)
-        formatted_rows = self._format_rows(rows)
+        formatted_rows = self._format_rows(rows, options.get("custom_format"))
         for row in formatted_rows:
             lines.append("        <tr>")
             for field, datum in zip(self._field_names, row):
@@ -2007,7 +2090,7 @@ class PrettyTable:
         # Data
         lines.append("    <tbody>")
         rows = self._get_rows(options)
-        formatted_rows = self._format_rows(rows)
+        formatted_rows = self._format_rows(rows, options.get("custom_format"))
         aligns = []
         valigns = []
         for field in self._field_names:
@@ -2096,7 +2179,7 @@ class PrettyTable:
 
         # Data
         rows = self._get_rows(options)
-        formatted_rows = self._format_rows(rows)
+        formatted_rows = self._format_rows(rows, options.get("custom_format"))
         for row in formatted_rows:
             wanted_data = [
                 d for f, d in zip(self._field_names, row) if f in wanted_fields
@@ -2141,7 +2224,7 @@ class PrettyTable:
 
         # Data
         rows = self._get_rows(options)
-        formatted_rows = self._format_rows(rows)
+        formatted_rows = self._format_rows(rows, options.get("custom_format"))
         rows = self._get_rows(options)
         for row in formatted_rows:
             wanted_data = [
