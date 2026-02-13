@@ -41,6 +41,7 @@ import re
 import textwrap
 from html import escape
 from html.parser import HTMLParser
+from typing import Any, Callable, Dict, Optional, Union
 
 import wcwidth
 
@@ -92,6 +93,7 @@ class PrettyTable:
             Allowed values: FRAME, ALL, NONE
         int_format - controls formatting of integer data
         float_format - controls formatting of floating point data
+        custom_format - controls custom formatting of data via callables
         min_table_width - minimum desired table width, in characters
         max_table_width - maximum desired table width, in characters
         min_width - minimum desired field width, in characters
@@ -134,6 +136,7 @@ class PrettyTable:
         self.min_width = {}
         self.int_format = {}
         self.float_format = {}
+        self.custom_format = {}
         if field_names:
             self.field_names = field_names
         else:
@@ -156,6 +159,7 @@ class PrettyTable:
             "vrules",
             "int_format",
             "float_format",
+            "custom_format",
             "min_table_width",
             "max_table_width",
             "padding_width",
@@ -219,6 +223,7 @@ class PrettyTable:
         self.min_width = kwargs["min_width"] or {}
         self.int_format = kwargs["int_format"] or {}
         self.float_format = kwargs["float_format"] or {}
+        self.custom_format = kwargs["custom_format"] or {}
 
         self._min_table_width = kwargs["min_table_width"] or None
         self._max_table_width = kwargs["max_table_width"] or None
@@ -361,6 +366,8 @@ class PrettyTable:
             self._validate_int_format(option, val)
         elif option == "float_format":
             self._validate_float_format(option, val)
+        elif option == "custom_format":
+            self._validate_custom_format(option, val)
         elif option in (
             "vertical_char",
             "horizontal_char",
@@ -461,6 +468,20 @@ class PrettyTable:
             )
         except AssertionError:
             raise Exception(f"Invalid value for {name}. Must be a float format string.")
+
+    def _validate_custom_format(self, name, val):
+        if val is None or (isinstance(val, dict) and len(val) == 0):
+            return
+        if isinstance(val, dict):
+            for key, formatter in val.items():
+                if not callable(formatter):
+                    raise Exception(
+                        f"Invalid value for {name}. All values in dict must be callable."
+                    )
+        elif not callable(val):
+            raise Exception(
+                f"Invalid value for {name}. Must be a callable or dict of callables."
+            )
 
     def _validate_function(self, name, val):
         try:
@@ -846,6 +867,26 @@ class PrettyTable:
             self._validate_option("float_format", val)
             for field in self._field_names:
                 self._float_format[field] = val
+
+    @property
+    def custom_format(self):
+        """Controls custom formatting of data via callables
+        Arguments:
+
+        custom_format - dict of field_name to callable, or single callable for all fields"""
+        return self._custom_format
+
+    @custom_format.setter
+    def custom_format(self, val: Optional[Union[Dict[str, Callable[[str, Any], str]], Callable[[str, Any], str]]]) -> None:
+        if val is None or (isinstance(val, dict) and len(val) == 0):
+            self._custom_format = {}
+        else:
+            self._validate_option("custom_format", val)
+            if isinstance(val, dict):
+                self._custom_format = val.copy()
+            else:
+                # Single callable, apply to all fields
+                self._custom_format = {field: val for field in self._field_names}
 
     @property
     def padding_width(self):
@@ -1369,7 +1410,9 @@ class PrettyTable:
     ##############################
 
     def _format_value(self, field, value):
-        if isinstance(value, int) and field in self._int_format:
+        if field in self._custom_format:
+            return self._custom_format[field](field, value)
+        elif isinstance(value, int) and field in self._int_format:
             value = ("%%%sd" % self._int_format[field]) % value
         elif isinstance(value, float) and field in self._float_format:
             value = ("%%%sf" % self._float_format[field]) % value
