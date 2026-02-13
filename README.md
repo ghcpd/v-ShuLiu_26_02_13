@@ -415,6 +415,36 @@ The options are these:
   like: `print("%<int_format>d" % data)`
 - `float_format` - A string which controls the way floating point data is printed. This
   works like: `print("%<float_format>f" % data)`
+- `custom_format` - A callable or dictionary of callables for custom formatting of column
+  values. Can be:
+  - A dictionary mapping field names to formatting functions: `{"field": func}`
+  - A single callable applied to all columns: `func`
+  
+  Each formatting function receives `(field_name, value)` and returns a formatted string.
+  This allows arbitrary formatting (datetime formatting with strftime, thousands
+  separators with f-strings, etc.) without pre-stringifying data. Takes precedence over
+  `int_format` and `float_format`.
+  
+  Example:
+  ```python
+  import datetime
+  pt = PrettyTable(["Date", "Amount"])
+  pt.add_row([datetime.date(2021, 1, 1), 12345.67])
+  
+  # Per-column formatting
+  pt.custom_format["Date"] = lambda f, v: v.strftime("%d %b %Y")
+  pt.custom_format["Amount"] = lambda f, v: f"{v:,.2f}"
+  
+  # Or global formatting
+  def my_format(field, value):
+      if field == "Date":
+          return value.strftime("%d %b %Y")
+      if field == "Amount":
+          return f"{value:,.2f}"
+      return str(value)
+  
+  pt.custom_format = my_format
+  ```
 - `padding_width` - Number of spaces on either side of column data (only used if left
   and right paddings are `None`).
 - `left_padding_width` - Number of spaces on left hand side of column data.

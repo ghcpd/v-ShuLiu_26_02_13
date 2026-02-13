@@ -4,6 +4,17 @@ See GitHub Releases:
 
 - https://github.com/jazzband/prettytable/releases
 
+## Unreleased
+
+### Added
+- Added `custom_format` attribute/option for flexible per-column value formatting.
+  `custom_format` accepts either a dictionary mapping field names to callable formatters,
+  or a single callable applied to all columns. Each formatter receives `(field_name, value)`
+  and returns a formatted string. This allows arbitrary formatting (e.g., datetime
+  formatting with strftime, thousands separators, f-string formatting) without
+  pre-stringifying data. Custom formatters take precedence over `int_format` and
+  `float_format`. Works with both `get_string()` and `get_html_string()` output.
+
 # PrettyTable 1.0 - October 4, 2020
 
 - Dropped support for EOL Python 2.4-2.6 and 3.0-3.4.
