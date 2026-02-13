@@ -41,6 +41,7 @@ import re
 import textwrap
 from html import escape
 from html.parser import HTMLParser
+from typing import Union, Dict, Callable, Any, Optional
 
 import wcwidth
 
@@ -92,6 +93,7 @@ class PrettyTable:
             Allowed values: FRAME, ALL, NONE
         int_format - controls formatting of integer data
         float_format - controls formatting of floating point data
+        custom_format - custom formatting function(s) for column data
         min_table_width - minimum desired table width, in characters
         max_table_width - maximum desired table width, in characters
         min_width - minimum desired field width, in characters
@@ -134,6 +136,7 @@ class PrettyTable:
         self.min_width = {}
         self.int_format = {}
         self.float_format = {}
+        self.custom_format = {}
         if field_names:
             self.field_names = field_names
         else:
@@ -156,6 +159,7 @@ class PrettyTable:
             "vrules",
             "int_format",
             "float_format",
+            "custom_format",
             "min_table_width",
             "max_table_width",
             "padding_width",
@@ -219,6 +223,7 @@ class PrettyTable:
         self.min_width = kwargs["min_width"] or {}
         self.int_format = kwargs["int_format"] or {}
         self.float_format = kwargs["float_format"] or {}
+        self.custom_format = kwargs["custom_format"] or {}
 
         self._min_table_width = kwargs["min_table_width"] or None
         self._max_table_width = kwargs["max_table_width"] or None
@@ -361,6 +366,8 @@ class PrettyTable:
             self._validate_int_format(option, val)
         elif option == "float_format":
             self._validate_float_format(option, val)
+        elif option == "custom_format":
+            self._validate_custom_format(option, val)
         elif option in (
             "vertical_char",
             "horizontal_char",
@@ -461,6 +468,24 @@ class PrettyTable:
             )
         except AssertionError:
             raise Exception(f"Invalid value for {name}. Must be a float format string.")
+
+    def _validate_custom_format(self, name, val):
+        """Validate custom_format: must be a callable or dict of callables."""
+        if val is None or val == {}:
+            return
+        if callable(val):
+            return
+        if isinstance(val, dict):
+            for key, func in val.items():
+                if not callable(func):
+                    raise Exception(
+                        f"Invalid value for {name}. "
+                        f"Dict values must be callable functions, got {type(func).__name__} for key '{key}'."
+                    )
+        else:
+            raise Exception(
+                f"Invalid value for {name}. Must be a callable or dict of callables."
+            )
 
     def _validate_function(self, name, val):
         try:
@@ -846,6 +871,55 @@ class PrettyTable:
             self._validate_option("float_format", val)
             for field in self._field_names:
                 self._float_format[field] = val
+
+    @property
+    def custom_format(self):
+        """Controls custom formatting of column data
+
+        Arguments:
+
+        custom_format - Either:
+            - A callable with signature (field_name: str, value: Any) -> str
+              that will be applied to all columns, or
+            - A dict mapping field names to callables with the same signature
+              for per-column formatting
+
+        Custom formatters take precedence over int_format and float_format.
+        They enable arbitrary formatting logic including datetime formatting,
+        thousands separators, and modern f-string formatting.
+
+        Example:
+            # Per-column formatting
+            table.custom_format = {
+                "Date": lambda f, v: v.strftime("%Y-%m-%d"),
+                "Value": lambda f, v: f"{v:,.2f}"
+            }
+
+            # Global formatting
+            def my_formatter(field_name, value):
+                if isinstance(value, float):
+                    return f"{value:.2f}"
+                return str(value)
+            table.custom_format = my_formatter
+        """
+        return self._custom_format
+
+    @custom_format.setter
+    def custom_format(self, val: Union[None, Dict[str, Callable[[str, Any], str]], Callable[[str, Any], str]]):
+        if val is None or (isinstance(val, dict) and len(val) == 0):
+            self._custom_format = {}
+        elif callable(val):
+            # Global callable: store as-is
+            self._validate_option("custom_format", val)
+            self._custom_format = val
+        elif isinstance(val, dict):
+            # Per-column dict: validate and store
+            self._validate_option("custom_format", val)
+            self._custom_format = val
+        else:
+            raise Exception(
+                "custom_format must be a callable or dict of callables"
+            )
 
     @property
     def padding_width(self):
@@ -1369,6 +1443,16 @@ class PrettyTable:
     ##############################
 
     def _format_value(self, field, value):
+        # Check custom_format first (takes precedence)
+        if self._custom_format:
+            if callable(self._custom_format):
+                # Global callable
+                return self._custom_format(field, value)
+            elif isinstance(self._custom_format, dict) and field in self._custom_format:
+                # Per-column callable
+                return self._custom_format[field](field, value)
+        
+        # Fallback to int_format and float_format
         if isinstance(value, int) and field in self._int_format:
             value = ("%%%sd" % self._int_format[field]) % value
         elif isinstance(value, float) and field in self._float_format:

@@ -4,6 +4,15 @@ See GitHub Releases:
 
 - https://github.com/jazzband/prettytable/releases
 
+# Unreleased
+
+- Added `custom_format` attribute to support arbitrary formatting via callables.
+  This enables modern formatting approaches (f-strings, datetime strftime, thousands
+  separators) while preserving the ability to sort by actual values. Can be set to
+  either a single callable for all columns or a dict of per-column callables with
+  signature `(field_name, value) -> str`. Custom formatters take precedence over
+  `int_format` and `float_format`.
+
 # PrettyTable 1.0 - October 4, 2020
 
 - Dropped support for EOL Python 2.4-2.6 and 3.0-3.4.
