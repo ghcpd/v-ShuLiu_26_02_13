@@ -1,5 +1,7 @@
 # PrettyTable 1.0.1 and newer
 
+- Added `custom_format` attribute/option for custom formatting of data via callables.
+
 See GitHub Releases:
 
 - https://github.com/jazzband/prettytable/releases
