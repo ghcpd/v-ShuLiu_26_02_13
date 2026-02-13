@@ -1,5 +1,7 @@
 # PrettyTable 1.0.1 and newer
 
+- Added `custom_format` property to allow per-column or global callable formatting (e.g. datetime strftime, thousands separators, f-string-style formatting).
+
 See GitHub Releases:
 
 - https://github.com/jazzband/prettytable/releases

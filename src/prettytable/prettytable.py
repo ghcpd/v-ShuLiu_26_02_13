@@ -41,6 +41,7 @@ import re
 import textwrap
 from html import escape
 from html.parser import HTMLParser
+from typing import Any, Callable, Dict, Optional, Union
 
 import wcwidth
 
@@ -156,6 +157,7 @@ class PrettyTable:
             "vrules",
             "int_format",
             "float_format",
+            "custom_format",
             "min_table_width",
             "max_table_width",
             "padding_width",
@@ -219,6 +221,7 @@ class PrettyTable:
         self.min_width = kwargs["min_width"] or {}
         self.int_format = kwargs["int_format"] or {}
         self.float_format = kwargs["float_format"] or {}
+        self.custom_format = kwargs["custom_format"] or {}
 
         self._min_table_width = kwargs["min_table_width"] or None
         self._max_table_width = kwargs["max_table_width"] or None
@@ -361,6 +364,8 @@ class PrettyTable:
             self._validate_int_format(option, val)
         elif option == "float_format":
             self._validate_float_format(option, val)
+        elif option == "custom_format":
+            self._validate_custom_format(option, val)
         elif option in (
             "vertical_char",
             "horizontal_char",
@@ -467,6 +472,30 @@ class PrettyTable:
             assert hasattr(val, "__call__")
         except AssertionError:
             raise Exception(f"Invalid value for {name}. Must be a function.")
+
+    def _validate_custom_format(self, name, val):
+        """Validate the `custom_format` option.
+
+        Acceptable values:
+        - None (reset)
+        - a single callable applied to all columns
+        - a dict mapping existing field names to callables
+        """
+        # None is acceptable (means clear formatters)
+        if val is None:
+            return
+        # single callable for all columns
+        if callable(val):
+            return
+        # per-column mapping
+        if isinstance(val, dict):
+            for field, func in val.items():
+                if not callable(func):
+                    raise Exception(f"Value for field '{field}' in {name} must be callable")
+                if field not in self._field_names:
+                    raise Exception(f"Unknown field name '{field}' in {name}")
+            return
+        raise Exception("custom_format must be either a callable, a dict of callables, or None")
 
     def _validate_hrules(self, name, val):
         try:
@@ -846,6 +875,35 @@ class PrettyTable:
             self._validate_option("float_format", val)
             for field in self._field_names:
                 self._float_format[field] = val
+
+    @property
+    def custom_format(self) -> Dict[str, Callable[[str, Any], str]]:
+        """Per-column or global custom formatters.
+
+        Accepts either a dict mapping `field_name` -> callable(field_name, value) -> str,
+        or a single callable applied to every column. Setting to ``None`` clears all
+        custom formatters.
+        """
+        return getattr(self, "_custom_format", {})
+
+    @custom_format.setter
+    def custom_format(self, val: Optional[Union[Dict[str, Callable[[str, Any], str]], Callable[[str, Any], str]]]):
+        # Accept None to clear
+        if val is None or (isinstance(val, dict) and len(val) == 0):
+            self._custom_format = {}
+            return
+        # Validate using existing validator
+        self._validate_option("custom_format", val)
+        # If a single callable was provided, store it directly
+        if callable(val):
+            self._custom_format = val
+            return
+        # Otherwise it's a dict of callables — normalise to a dict keyed by fields
+        self._custom_format = {}
+        for field in self._field_names:
+            # If a field-specific formatter was provided, use it; otherwise leave absent
+            if field in val:
+                self._custom_format[field] = val[field]
 
     @property
     def padding_width(self):
@@ -1369,6 +1427,16 @@ class PrettyTable:
     ##############################
 
     def _format_value(self, field, value):
+        # custom_format may be a global callable or a dict mapping field->callable
+        cf = getattr(self, "_custom_format", None)
+        if cf is not None:
+            # global callable
+            if callable(cf) and not isinstance(cf, dict):
+                return str(cf(field, value))
+            # per-column mapping
+            if isinstance(cf, dict) and field in cf:
+                return str(cf[field](field, value))
+        # Fallback to existing int/float printf-style formatting
         if isinstance(value, int) and field in self._int_format:
             value = ("%%%sd" % self._int_format[field]) % value
         elif isinstance(value, float) and field in self._float_format:
