@@ -41,6 +41,7 @@ import re
 import textwrap
 from html import escape
 from html.parser import HTMLParser
+from typing import Any, Callable, Dict, Mapping, MutableMapping, Optional, Union
 
 import wcwidth
 
@@ -60,6 +61,24 @@ DOUBLE_BORDER = 15
 RANDOM = 20
 
 _re = re.compile(r"\033\[[0-9;]*m|\033\(B")
+
+
+class _CustomFormatDict(dict):
+    """Dict-like container that validates values are callables."""
+
+    def __init__(self, value_validator: Callable[[Any], None]):
+        self._value_validator = value_validator
+        super().__init__()
+
+    def __setitem__(self, key, value):  # type: ignore[override]
+        self._value_validator(value)
+        return super().__setitem__(key, value)
+
+    def update(self, *args, **kwargs):  # type: ignore[override]
+        incoming = dict(*args, **kwargs)
+        for value in incoming.values():
+            self._value_validator(value)
+        return super().update(incoming)
 
 
 def _get_size(text):
@@ -92,6 +111,7 @@ class PrettyTable:
             Allowed values: FRAME, ALL, NONE
         int_format - controls formatting of integer data
         float_format - controls formatting of floating point data
+        custom_format - callable or mapping of callables for arbitrary cell formatting
         min_table_width - minimum desired table width, in characters
         max_table_width - maximum desired table width, in characters
         min_width - minimum desired field width, in characters
@@ -134,6 +154,8 @@ class PrettyTable:
         self.min_width = {}
         self.int_format = {}
         self.float_format = {}
+        self._custom_format_global = None
+        self._custom_format = self._make_custom_format_dict()
         if field_names:
             self.field_names = field_names
         else:
@@ -156,6 +178,7 @@ class PrettyTable:
             "vrules",
             "int_format",
             "float_format",
+            "custom_format",
             "min_table_width",
             "max_table_width",
             "padding_width",
@@ -219,6 +242,7 @@ class PrettyTable:
         self.min_width = kwargs["min_width"] or {}
         self.int_format = kwargs["int_format"] or {}
         self.float_format = kwargs["float_format"] or {}
+        self.custom_format = kwargs["custom_format"] or {}
 
         self._min_table_width = kwargs["min_table_width"] or None
         self._max_table_width = kwargs["max_table_width"] or None
@@ -295,6 +319,12 @@ class PrettyTable:
         for attr in self._options:
             setattr(new, "_" + attr, getattr(self, "_" + attr))
         setattr(new, "_align", getattr(self, "_align"))
+        # Ensure global custom formatter is carried over
+        setattr(
+            new,
+            "_custom_format_global",
+            getattr(self, "_custom_format_global", None),
+        )
         if isinstance(index, slice):
             for row in self._rows[index]:
                 new.add_row(row)
@@ -361,6 +391,8 @@ class PrettyTable:
             self._validate_int_format(option, val)
         elif option == "float_format":
             self._validate_float_format(option, val)
+        elif option == "custom_format":
+            self._validate_custom_format(option, val)
         elif option in (
             "vertical_char",
             "horizontal_char",
@@ -461,6 +493,28 @@ class PrettyTable:
             )
         except AssertionError:
             raise Exception(f"Invalid value for {name}. Must be a float format string.")
+
+    def _validate_custom_format(self, name, val):
+        """Validate custom_format value.
+
+        Accepts either:
+        - Any callable accepting (field_name, value)
+        - A mapping of field_name -> callable
+        """
+
+        if val is None:
+            return
+        # Global callable
+        if hasattr(val, "__call__"):
+            return
+        # Per-column mapping of callables
+        if isinstance(val, Mapping):
+            for func in val.values():
+                self._validate_function(name, func)
+            return
+        raise Exception(
+            "Invalid value for custom_format. Must be a callable or mapping of callables."
+        )
 
     def _validate_function(self, name, val):
         try:
@@ -846,6 +900,51 @@ class PrettyTable:
             self._validate_option("float_format", val)
             for field in self._field_names:
                 self._float_format[field] = val
+
+    @property
+    def custom_format(
+        self,
+    ) -> MutableMapping[str, Callable[[str, Any], str]]:
+        """Controls custom formatting of data values.
+
+        You can assign either:
+        - A per-column mapping of ``field_name -> callable(field_name, value)``
+        - A single callable; it will be applied to all fields.
+
+        The getter returns a mutable mapping that can be used like::
+
+            table.custom_format["Annual Rainfall"] = lambda field, value: f"{value:.2f}"
+        """
+
+        return self._custom_format
+
+    @custom_format.setter
+    def custom_format(
+        self,
+        val: Optional[
+            Union[
+                Callable[[str, Any], str],
+                Mapping[str, Callable[[str, Any], str]],
+            ]
+        ],
+    ) -> None:
+        self._validate_option("custom_format", val)
+        if val is None:
+            # Reset both per-column and global formatters
+            self._custom_format = self._make_custom_format_dict()
+            self._custom_format_global = None
+        elif hasattr(val, "__call__"):
+            # Global callable applied to all columns
+            self._custom_format_global = val
+        elif isinstance(val, Mapping):
+            new_map = self._make_custom_format_dict()
+            new_map.update(val)
+            self._custom_format = new_map
+        else:
+            # Should not reach here due to validation, but kept defensively
+            raise Exception(
+                "Invalid value for custom_format. Must be a callable or mapping of callables."
+            )
 
     @property
     def padding_width(self):
@@ -1368,7 +1467,30 @@ class PrettyTable:
     # MISC PRIVATE METHODS       #
     ##############################
 
+    def _make_custom_format_dict(self) -> _CustomFormatDict:
+        """Return a dict-like object that validates values are callables."""
+
+        return _CustomFormatDict(
+            lambda func: self._validate_function("custom_format", func)
+        )
+
+    def _get_custom_formatter(self, field: str) -> Optional[Callable[[str, Any], str]]:
+        """Fetch per-column or global formatter, if any, for a field."""
+
+        if field in self._custom_format:
+            return self._custom_format[field]
+        return self._custom_format_global
+
+    def _apply_custom_format(self, field: str, value: Any) -> Optional[str]:
+        formatter = self._get_custom_formatter(field)
+        if formatter is None:
+            return None
+        return formatter(field, value)
+
     def _format_value(self, field, value):
+        custom = self._apply_custom_format(field, value)
+        if custom is not None:
+            return str(custom)
         if isinstance(value, int) and field in self._int_format:
             value = ("%%%sd" % self._int_format[field]) % value
         elif isinstance(value, float) and field in self._float_format:
