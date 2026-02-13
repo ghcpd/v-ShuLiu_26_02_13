@@ -92,6 +92,10 @@ class PrettyTable:
             Allowed values: FRAME, ALL, NONE
         int_format - controls formatting of integer data
         float_format - controls formatting of floating point data
+        custom_format - callable or dictionary of callables which take a
+            field name and a value and return a string; used to perform
+            arbitrary formatting of cell values.  When specified, it takes
+            precedence over ``int_format`` and ``float_format``.
         min_table_width - minimum desired table width, in characters
         max_table_width - maximum desired table width, in characters
         min_width - minimum desired field width, in characters
@@ -152,10 +156,12 @@ class PrettyTable:
             "sort_key",
             "attributes",
             "format",
+            # formatting helpers
             "hrules",
             "vrules",
             "int_format",
             "float_format",
+            "custom_format",
             "min_table_width",
             "max_table_width",
             "padding_width",
@@ -219,6 +225,10 @@ class PrettyTable:
         self.min_width = kwargs["min_width"] or {}
         self.int_format = kwargs["int_format"] or {}
         self.float_format = kwargs["float_format"] or {}
+        # custom_format may be a callable or a dict of callables.  None clears.
+        cf = kwargs.get("custom_format", {}) or {}
+        # use property setter for validation
+        self.custom_format = cf
 
         self._min_table_width = kwargs["min_table_width"] or None
         self._max_table_width = kwargs["max_table_width"] or None
@@ -361,6 +371,8 @@ class PrettyTable:
             self._validate_int_format(option, val)
         elif option == "float_format":
             self._validate_float_format(option, val)
+        elif option == "custom_format":
+            self._validate_custom_format(option, val)
         elif option in (
             "vertical_char",
             "horizontal_char",
@@ -455,9 +467,7 @@ class PrettyTable:
             assert len(bits) <= 2
             assert bits[0] == "" or bits[0].isdigit()
             assert (
-                bits[1] == ""
-                or bits[1].isdigit()
-                or (bits[1][-1] == "f" and bits[1].rstrip("f").isdigit())
+                bits[1] == "" or bits[1].isdigit() or (bits[1][-1] == "f" and bits[1].rstrip("f").isdigit())
             )
         except AssertionError:
             raise Exception(f"Invalid value for {name}. Must be a float format string.")
@@ -467,6 +477,24 @@ class PrettyTable:
             assert hasattr(val, "__call__")
         except AssertionError:
             raise Exception(f"Invalid value for {name}. Must be a function.")
+
+    def _validate_custom_format(self, name, val):
+        # None is acceptable (treated as empty), callables are acceptable, and
+        # dicts mapping field->callable are also acceptable.
+        if val is None:
+            return
+        if hasattr(val, "__call__"):
+            return
+        if isinstance(val, dict):
+            for k, v in val.items():
+                if not hasattr(v, "__call__"):
+                    raise Exception(
+                        f"Invalid value for {name}. Must be a function or dict of functions."
+                    )
+            return
+        raise Exception(
+            f"Invalid value for {name}. Must be a function or dict of functions."
+        )
 
     def _validate_hrules(self, name, val):
         try:
@@ -846,6 +874,30 @@ class PrettyTable:
             self._validate_option("float_format", val)
             for field in self._field_names:
                 self._float_format[field] = val
+
+    @property
+    def custom_format(self):
+        """Custom formatting for cell values.
+
+        This attribute may be assigned either a single callable accepting
+        ``(field_name, value)`` and returning a string, or a dictionary mapping
+        individual field names to such callables.  A ``None`` value clears any
+        existing formatters.
+
+        The callable will be invoked during ``get_string`` / ``get_html_string``
+        to convert the original value to text.  Per-column mappings take
+        precedence over a global callable.
+        """
+        return self._custom_format
+
+    @custom_format.setter
+    def custom_format(self, val: object):
+        # ensure the value is valid before persisting
+        self._validate_option("custom_format", val)
+        if val is None or (isinstance(val, dict) and len(val) == 0):
+            self._custom_format = {}
+        else:
+            self._custom_format = val
 
     @property
     def padding_width(self):
@@ -1369,6 +1421,21 @@ class PrettyTable:
     ##############################
 
     def _format_value(self, field, value):
+        # custom_format takes precedence over the older int/float formats.
+        if hasattr(self, "_custom_format"):
+            cf = self._custom_format
+            if isinstance(cf, dict) and field in cf:
+                try:
+                    return str(cf[field](field, value))
+                except Exception:
+                    # allow exceptions to propagate if user formatter fails
+                    raise
+            elif hasattr(cf, "__call__"):
+                try:
+                    return str(cf(field, value))
+                except Exception:
+                    raise
+        # fallback to existing formatting behaviour
         if isinstance(value, int) and field in self._int_format:
             value = ("%%%sd" % self._int_format[field]) % value
         elif isinstance(value, float) and field in self._float_format:
@@ -1474,14 +1541,30 @@ class PrettyTable:
 
         return rows
 
-    def _format_row(self, row):
+    def _format_row(self, row, options=None):
         return [
             self._format_value(field, value)
             for (field, value) in zip(self._field_names, row)
         ]
 
-    def _format_rows(self, rows):
-        return [self._format_row(row) for row in rows]
+    def _format_rows(self, rows, options=None):
+        """Return a new list of rows with all values stringified.
+
+        If ``options`` contains a ``custom_format`` key (from a call to
+        ``get_string``/``get_html_string``) the formatting will use that value
+        temporarily instead of the table's persistent ``_custom_format``.  This
+        mirrors the behaviour of other per-call overrides such as ``int_format``.
+        """
+        if options and "custom_format" in options and options["custom_format"] is not None:
+            # temporarily override stored custom_format
+            orig = getattr(self, "_custom_format", {})
+            try:
+                self._custom_format = options["custom_format"] or {}
+                return [self._format_row(row, options) for row in rows]
+            finally:
+                self._custom_format = orig
+        else:
+            return [self._format_row(row, options) for row in rows]
 
     ##############################
     # PLAIN TEXT STRING METHODS  #
@@ -1545,7 +1628,7 @@ class PrettyTable:
         rows = self._get_rows(options)
 
         # Turn all data in all rows into Unicode, formatted as desired
-        formatted_rows = self._format_rows(rows)
+        formatted_rows = self._format_rows(rows, options)
 
         # Compute column widths
         self._compute_widths(formatted_rows, options)
@@ -1932,7 +2015,7 @@ class PrettyTable:
         # Data
         lines.append("    <tbody>")
         rows = self._get_rows(options)
-        formatted_rows = self._format_rows(rows)
+        formatted_rows = self._format_rows(rows, options)
         for row in formatted_rows:
             lines.append("        <tr>")
             for field, datum in zip(self._field_names, row):
@@ -2007,7 +2090,7 @@ class PrettyTable:
         # Data
         lines.append("    <tbody>")
         rows = self._get_rows(options)
-        formatted_rows = self._format_rows(rows)
+        formatted_rows = self._format_rows(rows, options)
         aligns = []
         valigns = []
         for field in self._field_names:
@@ -2096,7 +2179,7 @@ class PrettyTable:
 
         # Data
         rows = self._get_rows(options)
-        formatted_rows = self._format_rows(rows)
+        formatted_rows = self._format_rows(rows, options)
         for row in formatted_rows:
             wanted_data = [
                 d for f, d in zip(self._field_names, row) if f in wanted_fields
@@ -2141,7 +2224,7 @@ class PrettyTable:
 
         # Data
         rows = self._get_rows(options)
-        formatted_rows = self._format_rows(rows)
+        formatted_rows = self._format_rows(rows, options)
         rows = self._get_rows(options)
         for row in formatted_rows:
             wanted_data = [

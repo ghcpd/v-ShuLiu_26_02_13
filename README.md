@@ -415,6 +415,9 @@ The options are these:
   like: `print("%<int_format>d" % data)`
 - `float_format` - A string which controls the way floating point data is printed. This
   works like: `print("%<float_format>f" % data)`
+- `custom_format` - A callable, or a dictionary of callables keyed by field name. Each
+  callable receives ``(field_name, value)`` and returns the string to be displayed. Use
+  this when you need arbitrary formatting (dates, thousands separators, etc.).
 - `padding_width` - Number of spaces on either side of column data (only used if left
   and right paddings are `None`).
 - `left_padding_width` - Number of spaces on left hand side of column data.

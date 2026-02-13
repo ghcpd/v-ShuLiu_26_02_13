@@ -8,6 +8,8 @@ See GitHub Releases:
 
 - Dropped support for EOL Python 2.4-2.6 and 3.0-3.4.
 - Added support for Python 3.5-3.9.
+- Added `custom_format` option allowing arbitrary formatting of cell values via
+  callables or per-column mappings.
 - Added `del_column(field_name)`.
 - Added `get_csv_string` with `delimiter` option (comma or tab) and optional `header`.
 - Use wcwidth for better wide char support.
